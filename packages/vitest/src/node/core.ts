@@ -606,7 +606,7 @@ export class Vitest {
         specifications.push(specification)
       }
 
-      await this._testRun.start(specifications).catch(noop)
+      await this._testRun.start(specifications)
       await this.coverageProvider?.onTestRunStart?.()
 
       for (const file of files) {
@@ -614,7 +614,7 @@ export class Vitest {
       }
 
       this._checkUnhandledErrors(errors)
-      await this._testRun.end(specifications, errors).catch(noop)
+      await this._testRun.end(specifications, errors)
       await this.initCoverageProvider()
       await this.coverageProvider?.mergeReports?.(coverages)
 
@@ -635,6 +635,8 @@ export class Vitest {
   /** @internal */
   public async _reportFileTask(file: File): Promise<void> {
     const project = this.getProjectByName(file.projectName || '')
+    // TODO: for now, silence errors from test runtime rpc reporter events simulation
+    // to align with normal test run behavior.
     await this._testRun.enqueued(project, file).catch(noop)
     await this._testRun.collected(project, [file]).catch(noop)
 
