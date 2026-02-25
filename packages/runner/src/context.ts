@@ -11,7 +11,7 @@ import type {
   TestContext,
   WriteableTestContext,
 } from './types/tasks'
-import { getSafeTimers } from '@vitest/utils'
+import { getSafeTimers } from '@vitest/utils/timers'
 import { PendingError } from './errors'
 import { finishSendTasksUpdate } from './run'
 import { getRunner } from './suite'
@@ -168,8 +168,8 @@ export function createTestContext(
       type: type || 'notice',
     }
     if (attachment) {
-      if (!attachment.body && !attachment.path) {
-        throw new TypeError(`Test attachment requires body or path to be set. Both are missing.`)
+      if (attachment.body == null && !attachment.path) {
+        throw new TypeError(`Test attachment requires "body" or "path" to be set. Both are missing.`)
       }
       if (attachment.body && attachment.path) {
         throw new TypeError(`Test attachment requires only one of "body" or "path" to be set. Both are specified.`)
@@ -289,14 +289,15 @@ export function setFileContext(file: File, context: Record<string, unknown>): vo
 
 const table: string[] = []
 for (let i = 65; i < 91; i++) {
-  table.push(String.fromCharCode(i))
+  table.push(String.fromCharCode(i)) // A-Z
 }
 for (let i = 97; i < 123; i++) {
-  table.push(String.fromCharCode(i))
+  table.push(String.fromCharCode(i)) // a-z
 }
 for (let i = 0; i < 10; i++) {
-  table.push(i.toString(10))
+  table.push(i.toString(10)) // 0-9
 }
+table.push('+', '/')
 
 function encodeUint8Array(bytes: Uint8Array): string {
   let base64 = ''

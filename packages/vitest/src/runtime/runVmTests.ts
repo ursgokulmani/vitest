@@ -7,7 +7,7 @@ import timers from 'node:timers'
 import timersPromises from 'node:timers/promises'
 import util from 'node:util'
 import { collectTests, startTests } from '@vitest/runner'
-import { KNOWN_ASSET_TYPES } from '@vitest/utils'
+import { KNOWN_ASSET_TYPES } from '@vitest/utils/constants'
 import { setupChaiConfig } from '../integrations/chai/config'
 import {
   startCoverageInsideWorker,
@@ -78,7 +78,7 @@ export async function run(
 
   runner.getWorkerContext = undefined
 
-  workerState.onCancel.then((reason) => {
+  workerState.onCancel((reason) => {
     closeInspector(config)
     runner.cancel?.(reason)
   })

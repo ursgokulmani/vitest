@@ -1,4 +1,5 @@
 import type { GlobalChannelIncomingEvent, IframeChannelIncomingEvent, IframeChannelOutgoingEvent, IframeViewportDoneEvent, IframeViewportFailEvent } from '@vitest/browser/client'
+import type { FileSpecification } from '@vitest/runner'
 import type { BrowserTesterOptions, SerializedConfig } from 'vitest'
 import { channel, client, globalChannel } from '@vitest/browser/client'
 import { generateFileHash } from '@vitest/runner/utils'
@@ -12,6 +13,8 @@ export class IframeOrchestrator {
   private cancelled = false
   private recreateNonIsolatedIframe = false
   private iframes = new Map<string, HTMLIFrameElement>()
+
+  public eventTarget: EventTarget = new EventTarget()
 
   constructor() {
     debug('init orchestrator', getBrowserState().sessionId)
@@ -27,6 +30,8 @@ export class IframeOrchestrator {
   }
 
   public async createTesters(options: BrowserTesterOptions): Promise<void> {
+    const startTime = performance.now()
+
     this.cancelled = false
 
     const config = getConfig()
@@ -44,7 +49,7 @@ export class IframeOrchestrator {
     }
 
     if (config.browser.isolate === false) {
-      await this.runNonIsolatedTests(container, options)
+      await this.runNonIsolatedTests(container, options, startTime)
       return
     }
 
@@ -63,6 +68,7 @@ export class IframeOrchestrator {
         container,
         file,
         options,
+        startTime,
       )
     }
   }
@@ -93,7 +99,7 @@ export class IframeOrchestrator {
     this.recreateNonIsolatedIframe = true
   }
 
-  private async runNonIsolatedTests(container: HTMLDivElement, options: BrowserTesterOptions) {
+  private async runNonIsolatedTests(container: HTMLDivElement, options: BrowserTesterOptions, startTime: number) {
     if (this.recreateNonIsolatedIframe) {
       // recreate a new non-isolated iframe during watcher reruns
       // because we called "cleanup" in the previous run
@@ -106,7 +112,7 @@ export class IframeOrchestrator {
 
     if (!this.iframes.has(ID_ALL)) {
       debug('preparing non-isolated iframe')
-      await this.prepareIframe(container, ID_ALL, options.startTime)
+      await this.prepareIframe(container, ID_ALL, startTime)
     }
 
     const config = getConfig()
@@ -122,29 +128,33 @@ export class IframeOrchestrator {
       method: options.method,
       context: options.providedContext,
     })
+    debug('finished running tests', options.files.join(', '))
     // we don't cleanup here because in non-isolated mode
     // it is done after all tests finished running
   }
 
   private async runIsolatedTestInIframe(
     container: HTMLDivElement,
-    file: string,
+    spec: FileSpecification,
     options: BrowserTesterOptions,
+    startTime: number,
   ) {
     const config = getConfig()
     const { width, height } = config.browser.viewport
+
+    const file = spec.filepath
 
     if (this.iframes.has(file)) {
       this.iframes.get(file)!.remove()
       this.iframes.delete(file)
     }
 
-    const iframe = await this.prepareIframe(container, file, options.startTime)
+    const iframe = await this.prepareIframe(container, file, startTime)
     await setIframeViewport(iframe, width, height)
     // running tests after the "prepare" event
     await sendEventToIframe({
       event: 'execute',
-      files: [file],
+      files: [spec],
       method: options.method,
       iframeId: file,
       context: options.providedContext,
@@ -156,32 +166,63 @@ export class IframeOrchestrator {
     })
   }
 
+  private dispatchIframeError(error: Error) {
+    const event = new CustomEvent('iframeerror', { detail: error })
+    this.eventTarget.dispatchEvent(event)
+    return error
+  }
+
   private async prepareIframe(container: HTMLDivElement, iframeId: string, startTime: number) {
     const iframe = this.createTestIframe(iframeId)
     container.appendChild(iframe)
 
     await new Promise<void>((resolve, reject) => {
       iframe.onload = () => {
-        this.iframes.set(iframeId, iframe)
-        sendEventToIframe({
-          event: 'prepare',
-          iframeId,
-          startTime,
-        }).then(resolve, reject)
+        const href = this.getIframeHref(iframe)
+        debug('iframe loaded with href', href)
+        if (href !== iframe.src) {
+          reject(this.dispatchIframeError(new Error(
+            `Cannot connect to the iframe. `
+            + `Did you change the location or submitted a form? `
+            + 'If so, don\'t forget to call `event.preventDefault()` to avoid reloading the page.\n\n'
+            + `Received URL: ${href || 'unknown'}\nExpected: ${iframe.src}`,
+          )))
+        }
+        else {
+          this.iframes.set(iframeId, iframe)
+          sendEventToIframe({
+            event: 'prepare',
+            iframeId,
+            startTime,
+          }).then(resolve, error => reject(this.dispatchIframeError(error)))
+        }
       }
       iframe.onerror = (e) => {
         if (typeof e === 'string') {
-          reject(new Error(e))
+          reject(this.dispatchIframeError(new Error(e)))
         }
         else if (e instanceof ErrorEvent) {
-          reject(e.error)
+          reject(this.dispatchIframeError(e.error))
         }
         else {
-          reject(new Error(`Cannot load the iframe ${iframeId}.`))
+          reject(this.dispatchIframeError(new Error(`Cannot load the iframe ${iframeId}.`)))
         }
       }
     })
     return iframe
+  }
+
+  private getIframeHref(iframe: HTMLIFrameElement) {
+    try {
+      // same origin iframe has contentWindow
+      // same origin trusted iframe (where tests can run)
+      // also allows accessing "location"
+      return iframe.contentWindow?.location.href
+    }
+    catch {
+      // looks like this iframe is not a tester.html
+      return undefined
+    }
   }
 
   private createTestIframe(iframeId: string) {
@@ -257,7 +298,8 @@ export class IframeOrchestrator {
   }
 }
 
-getBrowserState().orchestrator = new IframeOrchestrator()
+const orchestrator = new IframeOrchestrator()
+getBrowserState().orchestrator = orchestrator
 
 async function getContainer(config: SerializedConfig): Promise<HTMLDivElement> {
   if (config.browser.ui) {
@@ -276,16 +318,26 @@ async function getContainer(config: SerializedConfig): Promise<HTMLDivElement> {
 
 async function sendEventToIframe(event: IframeChannelOutgoingEvent) {
   channel.postMessage(event)
-  return new Promise<void>((resolve) => {
-    channel.addEventListener(
-      'message',
-      function handler(e) {
-        if (e.data.iframeId === event.iframeId && e.data.event === `response:${event.event}`) {
-          resolve()
-          channel.removeEventListener('message', handler)
-        }
-      },
-    )
+  return new Promise<void>((resolve, reject) => {
+    function cleanupEvents() {
+      channel.removeEventListener('message', onReceived)
+      orchestrator.eventTarget.removeEventListener('iframeerror', onError)
+    }
+
+    function onReceived(e: MessageEvent) {
+      if (e.data.iframeId === event.iframeId && e.data.event === `response:${event.event}`) {
+        resolve()
+        cleanupEvents()
+      }
+    }
+
+    function onError(e: Event) {
+      reject((e as CustomEvent).detail)
+      cleanupEvents()
+    }
+
+    orchestrator.eventTarget.addEventListener('iframeerror', onError)
+    channel.addEventListener('message', onReceived)
   })
 }
 

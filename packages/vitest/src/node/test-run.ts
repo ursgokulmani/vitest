@@ -16,12 +16,13 @@ import type { TestSpecification } from './spec'
 import type { TestRunEndReason } from './types/reporter'
 import assert from 'node:assert'
 import { createHash } from 'node:crypto'
-import { copyFile, mkdir } from 'node:fs/promises'
-import { isPrimitive } from '@vitest/utils'
-import { serializeError } from '@vitest/utils/error'
+import { existsSync } from 'node:fs'
+import { copyFile, mkdir, writeFile } from 'node:fs/promises'
+import { isPrimitive } from '@vitest/utils/helpers'
+import { serializeValue } from '@vitest/utils/serialize'
 import { parseErrorStacktrace } from '@vitest/utils/source-map'
 import mime from 'mime/lite'
-import { basename, dirname, extname, resolve } from 'pathe'
+import { basename, extname, resolve } from 'pathe'
 
 export class TestRun {
   constructor(private vitest: Vitest) {}
@@ -75,7 +76,7 @@ export class TestRun {
 
     for (const [id, event, data] of events) {
       await this.reportEvent(id, event, data).catch((error) => {
-        this.vitest.state.catchError(serializeError(error), 'Unhandled Reporter Error')
+        this.vitest.state.catchError(serializeValue(error), 'Unhandled Reporter Error')
       })
     }
 
@@ -106,6 +107,24 @@ export class TestRun {
     }
 
     await this.vitest.report('onTestRunEnd', modules, [...errors] as SerializedError[], state)
+
+    for (const project in this.vitest.state.metadata) {
+      const meta = this.vitest.state.metadata[project]
+      if (!meta?.dumpDir) {
+        continue
+      }
+      const path = resolve(meta.dumpDir, 'vitest-metadata.json')
+      meta.outline = {
+        externalized: Object.keys(meta.externalized).length,
+        inlined: Object.keys(meta.tmps).length,
+      }
+      await writeFile(
+        path,
+        JSON.stringify(meta, null, 2),
+        'utf-8',
+      )
+      this.vitest.logger.log(`Metadata written to ${path}`)
+    }
   }
 
   private hasFailed(modules: TestModule[]) {
@@ -116,6 +135,7 @@ export class TestRun {
     return modules.some(m => !m.ok())
   }
 
+  // make sure the error always has a "stacks" property
   private syncUpdateStacks(update: TaskResultPack[]): void {
     update.forEach(([taskId, result]) => {
       const task = this.vitest.state.idMap.get(taskId)
@@ -226,7 +246,9 @@ export class TestRun {
         project.config.attachmentsDir,
         `${sanitizeFilePath(annotation.message)}-${hash}${extname(currentPath)}`,
       )
-      await mkdir(dirname(newPath), { recursive: true })
+      if (!existsSync(project.config.attachmentsDir)) {
+        await mkdir(project.config.attachmentsDir, { recursive: true })
+      }
       await copyFile(currentPath, newPath)
 
       attachment.path = newPath

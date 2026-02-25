@@ -4,7 +4,7 @@ import type { TypeCheckError } from '../typecheck/typechecker'
 import type { Vitest } from './core'
 import type { TestProject } from './project'
 import { Console } from 'node:console'
-import { toArray } from '@vitest/utils'
+import { toArray } from '@vitest/utils/helpers'
 import c from 'tinyrainbow'
 import { highlightCode } from '../utils/colors'
 import { printError } from './printError'
@@ -247,7 +247,7 @@ export class Logger {
     const output = project.isRootProject()
       ? ''
       : formatProjectName(project)
-    const provider = project.browser.provider.name
+    const provider = project.browser.provider?.name
     const providerString = provider === 'preview' ? '' : ` by ${c.reset(c.bold(provider))}`
     this.log(
       c.dim(
@@ -318,7 +318,8 @@ export class Logger {
         process.exitCode = exitCode !== undefined ? (128 + exitCode) : Number(signal)
       }
 
-      process.exit()
+      // Timeout to flush stderr
+      setTimeout(() => process.exit(), 1)
     }
 
     process.once('SIGINT', onExit)

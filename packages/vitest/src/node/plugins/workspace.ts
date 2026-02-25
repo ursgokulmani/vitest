@@ -2,7 +2,7 @@ import type { UserConfig as ViteConfig, Plugin as VitePlugin } from 'vite'
 import type { TestProject } from '../project'
 import type { BrowserConfigOptions, ResolvedConfig, TestProjectInlineConfiguration } from '../types/config'
 import { existsSync, readFileSync } from 'node:fs'
-import { deepMerge } from '@vitest/utils'
+import { deepMerge } from '@vitest/utils/helpers'
 import { basename, dirname, relative, resolve } from 'pathe'
 import * as vite from 'vite'
 import { configDefaults } from '../../defaults'
@@ -94,6 +94,7 @@ export function WorkspaceVitestPlugin(
         }
 
         return {
+          base: '/',
           environments: {
             __vitest__: {
               dev: {},

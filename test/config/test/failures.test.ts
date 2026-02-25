@@ -1,9 +1,9 @@
 import type { UserConfig as ViteUserConfig } from 'vite'
 import type { TestUserConfig } from 'vitest/node'
 import type { VitestRunnerCLIOptions } from '../../test-utils'
-import { playwright } from '@vitest/browser/providers/playwright'
-import { preview } from '@vitest/browser/providers/preview'
-import { webdriverio } from '@vitest/browser/providers/webdriverio'
+import { playwright } from '@vitest/browser-playwright'
+import { preview } from '@vitest/browser-preview'
+import { webdriverio } from '@vitest/browser-webdriverio'
 import { normalize, resolve } from 'pathe'
 import { beforeEach, expect, test } from 'vitest'
 import { version } from 'vitest/package.json'
@@ -70,33 +70,33 @@ test('shard count can be smaller than count of test files when passWithNoTests',
 })
 
 test('inspect requires changing pool and singleThread/singleFork', async () => {
-  const { stderr } = await runVitest({ inspect: true })
+  const { stderr } = await runVitest({ inspect: true, maxWorkers: 4 })
 
-  expect(stderr).toMatch('Error: You cannot use --inspect without "--no-file-parallelism", "poolOptions.threads.singleThread" or "poolOptions.forks.singleFork"')
+  expect(stderr).toMatch('Error: You cannot use --inspect without "--no-file-parallelism"')
 })
 
 test('inspect cannot be used with multi-threading', async () => {
-  const { stderr } = await runVitest({ inspect: true, pool: 'threads', poolOptions: { threads: { singleThread: false } } })
+  const { stderr } = await runVitest({ inspect: true, pool: 'threads', fileParallelism: true, maxWorkers: 4 })
 
-  expect(stderr).toMatch('Error: You cannot use --inspect without "--no-file-parallelism", "poolOptions.threads.singleThread" or "poolOptions.forks.singleFork"')
+  expect(stderr).toMatch('Error: You cannot use --inspect without "--no-file-parallelism"')
 })
 
 test('inspect in browser mode requires no-file-parallelism', async () => {
-  const { stderr } = await runVitest({ inspect: true, browser: { enabled: true, instances: [{ browser: 'chromium' }], provider: playwright() } })
+  const { stderr } = await runVitest({ inspect: true, maxWorkers: 4, browser: { enabled: true, instances: [{ browser: 'chromium' }], provider: playwright() } })
 
-  expect(stderr).toMatch('Error: You cannot use --inspect without "--no-file-parallelism", "poolOptions.threads.singleThread" or "poolOptions.forks.singleFork"')
+  expect(stderr).toMatch('Error: You cannot use --inspect without "--no-file-parallelism"')
 })
 
 test('inspect-brk cannot be used with multi processing', async () => {
-  const { stderr } = await runVitest({ inspect: true, pool: 'forks', poolOptions: { forks: { singleFork: false } } })
+  const { stderr } = await runVitest({ inspect: true, pool: 'forks', fileParallelism: true, maxWorkers: 4 })
 
-  expect(stderr).toMatch('Error: You cannot use --inspect without "--no-file-parallelism", "poolOptions.threads.singleThread" or "poolOptions.forks.singleFork"')
+  expect(stderr).toMatch('Error: You cannot use --inspect without "--no-file-parallelism"')
 })
 
 test('inspect-brk in browser mode requires no-file-parallelism', async () => {
-  const { stderr } = await runVitest({ inspectBrk: true, browser: { enabled: true, instances: [{ browser: 'chromium' }], provider: playwright() } })
+  const { stderr } = await runVitest({ inspectBrk: true, maxWorkers: 4, browser: { enabled: true, instances: [{ browser: 'chromium' }], provider: playwright() } })
 
-  expect(stderr).toMatch('Error: You cannot use --inspect-brk without "--no-file-parallelism", "poolOptions.threads.singleThread" or "poolOptions.forks.singleFork"')
+  expect(stderr).toMatch('Error: You cannot use --inspect-brk without "--no-file-parallelism"')
 })
 
 test('inspect and --inspect-brk cannot be used when not playwright + chromium', async () => {
@@ -105,6 +105,9 @@ test('inspect and --inspect-brk cannot be used when not playwright + chromium', 
 
     for (const { provider, name } of browsers) {
       if (provider.name === 'playwright' && name === 'chromium') {
+        continue
+      }
+      if (provider.name === 'webdriverio' && (name === 'chrome' || name === 'edge')) {
         continue
       }
 
@@ -134,9 +137,9 @@ test('inspect and --inspect-brk cannot be used when not playwright + chromium', 
 Use either:
 {
   browser: {
-    provider: playwright(),
+    provider: ${provider.name === 'preview' ? 'playwright' : provider.name}(),
     instances: [
-      { browser: 'chromium' }
+      { browser: '${(provider.name === 'preview' || provider.name === 'playwright') ? 'chromium' : 'chrome'}' }
     ],
   },
 }
@@ -148,27 +151,32 @@ Use either:
   }
 })
 
-test('v8 coverage provider throws when not playwright + chromium', async () => {
-  for (const { provider, name } of browsers) {
-    if (provider.name === 'playwright' && name === 'chromium') {
-      continue
+test.each(
+  browsers.filter(({ provider, name }) => {
+    if (provider.name === 'playwright') {
+      return name !== 'chromium'
     }
-
-    const { stderr } = await runVitest({}, {
-      test: {
-        coverage: {
-          enabled: true,
-        },
-        browser: {
-          enabled: true,
-          provider,
-          instances: [{ browser: name }],
-        },
+    if (provider.name === 'webdriverio') {
+      return name !== 'chrome' && name !== 'edge'
+    }
+    return true
+  }),
+)('v8 coverage provider throws when $provider.name + $name', async ({ provider, name }) => {
+  const { stderr } = await runVitest({}, {
+    test: {
+      coverage: {
+        enabled: true,
       },
-    })
+      browser: {
+        enabled: true,
+        provider,
+        instances: [{ browser: name }],
+      },
+    },
+  })
 
-    expect(stderr).toMatch(
-      `Error: @vitest/coverage-v8 does not work with
+  expect(stderr).toMatch(
+    `Error: @vitest/coverage-v8 does not work with
 {
   browser: {
     provider: ${provider.name}(),
@@ -181,9 +189,9 @@ test('v8 coverage provider throws when not playwright + chromium', async () => {
 Use either:
 {
   browser: {
-    provider: playwright(),
+    provider: ${provider.name === 'preview' ? 'playwright' : provider.name}(),
     instances: [
-      { browser: 'chromium' }
+      { browser: '${(provider.name === 'preview' || provider.name === 'playwright') ? 'chromium' : 'chrome'}' }
     ],
   },
 }
@@ -195,8 +203,7 @@ Use either:
   },
 }
 `,
-    )
-  }
+  )
 })
 
 test('v8 coverage provider throws when using chromium and other non-chromium browser', async () => {
@@ -250,7 +257,7 @@ Use either:
   )
 })
 
-test('v8 coverage provider cannot be used in workspace without playwright + chromium', async () => {
+test('v8 coverage provider cannot be used in workspace without chromium', async () => {
   const { stderr } = await runVitest({
     coverage: { enabled: true },
     projects: [
@@ -260,7 +267,7 @@ test('v8 coverage provider cannot be used in workspace without playwright + chro
           browser: {
             enabled: true,
             provider: webdriverio(),
-            instances: [{ browser: 'chrome' }],
+            instances: [{ browser: 'webkit' }],
           },
         },
       },
@@ -272,7 +279,7 @@ test('v8 coverage provider cannot be used in workspace without playwright + chro
       browser: {
         provider: webdriverio(),
         instances: [
-          { browser: 'chrome' }
+          { browser: 'webkit' }
         ],
       },
     }`,
@@ -398,13 +405,13 @@ test('browser.instances is empty', async () => {
       },
     },
   })
-  expect(stderr).toMatch('"browser.instances" was set in the config, but the array is empty. Define at least one browser config.')
+  expect(stderr).toMatch(`Vitest wasn't able to resolve any project. Please, check that you specified the "browser.instances" option.`)
 })
 
 test('browser.name or browser.instances are required', async () => {
   const { stderr, exitCode } = await runVitestCli('--browser.enabled', '--root=./fixtures/browser-no-config')
   expect(exitCode).toBe(1)
-  expect(stderr).toMatch('Vitest Browser Mode requires "browser.name" (deprecated) or "browser.instances" options, none were set.')
+  expect(stderr).toMatch('Vitest received --browser flag, but no project had a browser configuration.')
 })
 
 test('--browser flag without browser configuration throws an error', async () => {
@@ -490,24 +497,6 @@ test('throws an error if name conflicts with a workspace name', async () => {
   expect(stderr).toMatch('Cannot define a nested project for a firefox browser. The project name "1 (firefox)" was already defined. If you have multiple instances for the same browser, make sure to define a custom "name". All projects should have unique names. Make sure your configuration is correct.')
 })
 
-test('throws an error if several browsers are headed in nonTTY mode', async () => {
-  const { stderr } = await runVitest({}, {
-    test: {
-      browser: {
-        enabled: true,
-        provider: playwright(),
-        headless: false,
-        instances: [
-          { browser: 'chromium' },
-          { browser: 'firefox' },
-        ],
-      },
-    },
-  })
-  expect(stderr).toContain('Found multiple projects that run browser tests in headed mode: "chromium", "firefox"')
-  expect(stderr).toContain('Please, filter projects with --browser=name or --project=name flag or run tests with "headless: true" option')
-})
-
 test('non existing project name will throw', async () => {
   const { stderr } = await runVitest({ project: 'non-existing-project' })
   expect(stderr).toMatch('No projects matched the filter "non-existing-project".')
@@ -530,5 +519,5 @@ test('cannot set environment: browser', async () => {
   const { stderr } = await runVitest({
     environment: 'browser',
   })
-  expect(stderr).toContain('Looks like you set "test.environment" to "browser". To enabled Browser Mode, use "test.browser.enabled" instead.')
+  expect(stderr).toContain('Looks like you set "test.environment" to "browser". To enable Browser Mode, use "test.browser.enabled" instead.')
 })
